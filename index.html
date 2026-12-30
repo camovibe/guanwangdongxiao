@@ -426,7 +426,8 @@ let dataRevision = 0;
 let ghToken = '';              // 仅内存：不写任何存储/导出/日志，刷新即失
 let ghBaseSHA = null;          // 上次加载/同步成功时的远端 SHA（写入冲突判断基点）
 let lastSyncedRevision = -1;   // 已同步到远端的 dataRevision；-1=从未同步
-let localModifiedAt = null;    // 本地最近一次真实修改时间（ISO 字符串）
+let localModifiedAt = null;    // 本地未同步修改时间（推送成功后清零）
+let lastDataChangeAt = null;   // 数据内容最后变更时间（推送成功后保留，专门用于看板时间戳展示）
 let corruptRaw = null;         // 损坏的本地原文，保留供导出恢复
 const DEFAULT_SETTINGS = JSON.parse(JSON.stringify(settings));
 const teamCfg = {mode:'local', branch:'main', dataUrl:''};
@@ -442,7 +443,7 @@ function storageOK(){
 function saveLocal(){
   if(!storageOK()) return false;
   try{
-    localStorage.setItem(LS_KEY, JSON.stringify({schemaVersion:SCHEMA_VERSION, products, settings, salesHistory, localModifiedAt}));
+    localStorage.setItem(LS_KEY, JSON.stringify({schemaVersion:SCHEMA_VERSION, products, settings, salesHistory, localModifiedAt, lastDataChangeAt}));
     return true;
   }catch(e){ return false; }
 }
@@ -452,6 +453,7 @@ function persist(){ return saveLocal(); }
 function markDirty(){
   dataRevision++;
   localModifiedAt = new Date().toISOString();
+  lastDataChangeAt = localModifiedAt;
   return saveLocal();
 }
 function loadSyncState(){
@@ -537,6 +539,8 @@ function restore(){
         products = validList;
         quarantinedProducts = invalidList;
         if(d.localModifiedAt) localModifiedAt = d.localModifiedAt;
+        if(d.lastDataChangeAt) lastDataChangeAt = d.lastDataChangeAt;
+        if(!lastDataChangeAt && localModifiedAt) lastDataChangeAt = localModifiedAt;
         if(needsMigration) saveLocal(); // 迁移后把新版本写回存储
         status = 'found';
       }catch(e){
@@ -2999,7 +3003,7 @@ function buildDataJson(){
     analysisDate: info.asOf,          // 分析日期：独立字段
     businessTimeZone: info.zone,
     localModifiedAt,                   // 本地修改时间：独立字段
-    updatedAt: localModifiedAt,        // 兼容别名：旧版只读看板/旧脚本读取此字段
+    updatedAt: lastDataChangeAt || localModifiedAt || new Date().toISOString(), // 数据最后修改时间（兼容别名 updatedAt），绝不为 null
     remoteUpdatedAt: syncMeta.remoteUpdatedAt, // 远端版本：独立字段，不与上面混用
     dataQuality:{
       asOf: info.asOf, timeZone: info.zone, maxDataAgeDays: info.maxAge,
@@ -3302,6 +3306,15 @@ function checkPwd(){
   }
 }
 
+function formatDataTs(v){
+  if(!v || v==='null' || v==='undefined') return '';
+  const dt = new Date(v);
+  if(isNaN(dt.getTime())) return String(v);
+  const bj = new Date(dt.getTime() + 8*3600*1000); // 固定 UTC+8（北京时间），避开旧 WebView timeZone 兼容差异
+  const p = n => String(n).padStart(2,'0');
+  return bj.getUTCFullYear()+'-'+p(bj.getUTCMonth()+1)+'-'+p(bj.getUTCDate())+' '+p(bj.getUTCHours())+':'+p(bj.getUTCMinutes())+':'+p(bj.getUTCSeconds())+'（北京时间）';
+}
+
 function loadDashboardData(){
   console.log('[只读版] 开始加载 data.json...');
   fetch('./data.json?t=' + Date.now(), {cache:'no-store'})
@@ -3311,9 +3324,9 @@ function loadDashboardData(){
     products = d.products || [];
     if(d.settings) settings = {...settings, ...d.settings};
     ensureRepSettings();
-    const updatedAt = d.updatedAt || d.localModifiedAt || d.remoteUpdatedAt || '未知';
+    const tsText = formatDataTs(d.updatedAt || d.localModifiedAt || ''); // 不回退 remoteUpdatedAt（避免显示旧远端版本残留时间）
     const el = document.getElementById('updateInfo');
-    if(el) el.textContent = '数据更新时间：' + updatedAt + ' · 本页面为只读看板，如需修改请联系管理员';
+    if(el) el.textContent = (tsText ? ('数据更新时间：' + tsText) : '数据更新时间：未知') + ' · 本页面为只读看板，如需修改请联系管理员';
     try{ render(); console.log('[只读版] render() 成功'); }catch(e){ console.error('[只读版] render() 失败:', e); }
     if(typeof Chart==='undefined'){ ['chartCategory','chartHealth','chartMix','chartBubble','chartReplenish'].forEach(showChartError); }
     switchTab('dashboard');
